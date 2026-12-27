@@ -313,6 +313,8 @@
     function handleModeChange(val) {
         activeMode = val;
         activeGroupName = val === '__RANKING__' ? null : val;
+        // 切换板块/模式时清空选中；仅调整日期或排名区间时保留选中
+        selectedSeries.clear();
         calcAndRender(false);
         updateButtons();
     }
@@ -333,7 +335,7 @@
     // --- 计算与渲染 ---
     function calcAndRender(init) {
         if(!rawData) return;
-        selectedSeries.clear(); updateButtons();
+        // 注意：不要在这里清空 selectedSeries，调整日期/排名区间时选中状态必须保留
 
         const sDate = document.getElementById('startDate').value;
         const eDate = document.getElementById('endDate').value;
@@ -364,9 +366,26 @@
             const nStart = parseInt(document.getElementById('rankStart').value) || 1;
             const nEnd = parseInt(document.getElementById('rankEnd').value) || 10;
             currentRankedData = list.slice(nStart-1, nEnd);
+            // 已选中的指数即使因日期/区间变化掉出排名区间，也继续保留在图表中
+            if(selectedSeries.size > 0) {
+                const shownNames = new Set(currentRankedData.map(d => d.name));
+                list.forEach(item => {
+                    if(selectedSeries.has(item.name) && !shownNames.has(item.name)) {
+                        currentRankedData.push(item);
+                        shownNames.add(item.name);
+                    }
+                });
+            }
         } else {
             currentRankedData = list;
         }
+
+        // 只保留仍在当前视图中的选中项（切换板块或区间内无数据时自动剔除）
+        if(selectedSeries.size > 0) {
+            const visibleNames = new Set(currentRankedData.map(d => d.name));
+            Array.from(selectedSeries).forEach(n => { if(!visibleNames.has(n)) selectedSeries.delete(n); });
+        }
+        updateButtons();
 
         // 分配颜色
         industryColors = {};
@@ -403,7 +422,7 @@
             xAxis: { type: 'category', data: globalDates, boundaryGap:false, axisLine:{lineStyle:{color:'#eee'}} },
             yAxis: { type: 'value', scale:true, splitLine:{lineStyle:{color:'#f5f5f7'}}, axisLabel:{color:'#999', formatter:v=>((v-1)*100).toFixed(0)+'%'} },
             dataZoom: [{ type:'slider', show:true, startValue:sIdx, endValue:eIdx, height:15, bottom:5 }, { type:'inside' }],
-            tooltip: { trigger:'axis', formatter: makeTooltip },
+            tooltip: { trigger:'axis', confine:true, formatter: makeTooltip },
             series: series
         };
         myChart.setOption(opt, true);
@@ -460,13 +479,17 @@
 
     // --- 交互逻辑 ---
     function makeTooltip(params) {
-        if(!params.length) return '';
-        let s = params[0].axisValue + '<br>';
-        params.sort((a,b)=>b.value-a.value);
-        params.forEach(p => {
-            if(p.value==null) return;
-            const isDim = selectedSeries.size>0 && !selectedSeries.has(p.seriesName);
-            s += `<div style="color:${isDim?'#999':'#333'};font-weight:${isDim?'normal':'bold'}">
+        if(!params || !params.length) return '';
+        const hasSel = selectedSeries.size > 0;
+        let rows = params.filter(p => p.value != null);
+        // 有选中项时，提示框只显示选中的指数，不再列出全部
+        if(hasSel) rows = rows.filter(p => selectedSeries.has(p.seriesName));
+        if(!rows.length) return '';
+        rows.sort((a,b)=>b.value-a.value);
+        // 明确显示横坐标日期，并固定样式，避免顶部被裁切时看不到日期
+        let s = `<div style="font-weight:600;color:#1d1d1f;margin-bottom:4px;padding-bottom:3px;border-bottom:1px solid #eee">${params[0].axisValue}</div>`;
+        rows.forEach(p => {
+            s += `<div style="color:#333;font-weight:${hasSel?'bold':'normal'}">
                 ${p.marker}${p.seriesName}: ${((p.value-1)*100).toFixed(2)}%</div>`;
         });
         return s;
@@ -514,7 +537,7 @@
         // 线条样式
         myChart.setOption({
             series: currentRankedData.map(item => {
-                const isHigh = selectedSeries.has(item.name) || item.name===hoverName;
+                const isHigh = hasSel ? selectedSeries.has(item.name) : (item.name===hoverName);
                 const op = !focus ? 1 : (isHigh ? 1 : 0.1);
                 const wd = !focus ? 2 : (isHigh ? 3 : 1);
                 return { lineStyle: { opacity: op, width: wd }, z: isHigh?10:2 };
@@ -524,7 +547,8 @@
         // 列表样式
         document.querySelectorAll('.list-item').forEach(el => {
             const n = el.dataset.n;
-            el.className = `list-item ${selectedSeries.has(n)?'active-state':''} ${(focus && !selectedSeries.has(n) && n!==hoverName)?'dimmed':''}`;
+            const dimmed = hasSel ? !selectedSeries.has(n) : (hoverName && n!==hoverName);
+            el.className = `list-item ${selectedSeries.has(n)?'active-state':''} ${dimmed?'dimmed':''}`;
         });
     }
 
