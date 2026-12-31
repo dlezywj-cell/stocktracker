@@ -218,6 +218,7 @@
     let myChart = null, selectedSeries = new Set();
     let globalDates = [], activeMode = '__RANKING__', activeGroupName = null;
     let industryColors = {}, currentRankedData = [], currentViewData = [];
+    let hoverLine = null, lastMousePos = null; // 鼠标直接停在某条线上的状态与坐标
     const colorPalette = ['#FF3030','#007AFF','#00C040','#FFD700','#9C27B0','#00CED1','#FF9500','#FF1493','#8B4513','#708090','#000000'];
 
     // --- 数据获取 ---
@@ -410,6 +411,8 @@
         // 初始空数据，稍后由 updateChartData 填充
         const series = currentRankedData.map(item => ({
             name: item.name, type: 'line', smooth: true, showSymbol: false,
+            triggerLineEvent: true, // 让折线本身也能响应 mouseover / click
+            emphasis: { disabled: true },
             lineStyle: { width: 2, color: industryColors[item.name] },
             itemStyle: { color: industryColors[item.name] },
             data: [], 
@@ -482,17 +485,38 @@
         if(!params || !params.length) return '';
         const hasSel = selectedSeries.size > 0;
         let rows = params.filter(p => p.value != null);
-        // 有选中项时，提示框只显示选中的指数，不再列出全部
-        if(hasSel) rows = rows.filter(p => selectedSeries.has(p.seriesName));
+        // 鼠标直接停在某一条线上时，只显示这条线的数据；
+        // 否则有选中项时只显示选中的指数，不再列出全部
+        if(hoverLine) rows = rows.filter(p => p.seriesName === hoverLine);
+        else if(hasSel) rows = rows.filter(p => selectedSeries.has(p.seriesName));
         if(!rows.length) return '';
         rows.sort((a,b)=>b.value-a.value);
         // 明确显示横坐标日期，并固定样式，避免顶部被裁切时看不到日期
         let s = `<div style="font-weight:600;color:#1d1d1f;margin-bottom:4px;padding-bottom:3px;border-bottom:1px solid #eee">${params[0].axisValue}</div>`;
         rows.forEach(p => {
-            s += `<div style="color:#333;font-weight:${hasSel?'bold':'normal'}">
+            s += `<div style="color:#333;font-weight:${(hasSel || hoverLine) ? 'bold' : 'normal'}">
                 ${p.marker}${p.seriesName}: ${((p.value-1)*100).toFixed(2)}%</div>`;
         });
         return s;
+    }
+
+    // 按当前鼠标位置重新触发提示框，让 hoverLine 变化后立即生效
+    function refreshTooltip() {
+        if(!myChart || !lastMousePos) return;
+        myChart.dispatchAction({ type: 'showTip', x: lastMousePos[0], y: lastMousePos[1] });
+    }
+
+    // 线条密集时 mouseover/mouseout 触发频繁，用 rAF 合并到每帧一次
+    let hoverRaf = null;
+    function setHoverLine(name) {
+        hoverLine = name;
+        if(hoverRaf) return;
+        hoverRaf = requestAnimationFrame(() => {
+            hoverRaf = null;
+            if(!myChart) return;
+            updateVisuals(hoverLine);
+            refreshTooltip();
+        });
     }
     
     function setupChartEvents() {
@@ -502,10 +526,19 @@
             if(globalDates[s]) document.getElementById('startDate').value = globalDates[s];
             updateChartData(s, opt.dataZoom[0].endValue);
         });
-        myChart.getZr().on('click', e => { if(!e.target) toggleLock(null); });
+        const zr = myChart.getZr();
+        zr.on('mousemove', e => { lastMousePos = [e.offsetX, e.offsetY]; });
+        zr.on('globalout', () => { hoverLine = null; lastMousePos = null; updateVisuals(null); });
+        zr.on('click', e => { if(!e.target) toggleLock(null); });
         myChart.on('click', p => { if(p.componentType==='series') toggleLock(p.seriesName); });
-        myChart.on('mouseover', p => { if(p.componentType==='series') applyHighlight(p.seriesName); });
-        myChart.on('mouseout', () => updateVisuals(null));
+        myChart.on('mouseover', p => {
+            if(p.componentType!=='series') return;
+            setHoverLine(p.seriesName);
+        });
+        myChart.on('mouseout', p => {
+            if(p.componentType!=='series') return;
+            if(hoverLine === p.seriesName) setHoverLine(null);
+        });
     }
 
     function toggleLock(name) {
@@ -537,7 +570,7 @@
         // 线条样式
         myChart.setOption({
             series: currentRankedData.map(item => {
-                const isHigh = hasSel ? selectedSeries.has(item.name) : (item.name===hoverName);
+                const isHigh = selectedSeries.has(item.name) || item.name===hoverName;
                 const op = !focus ? 1 : (isHigh ? 1 : 0.1);
                 const wd = !focus ? 2 : (isHigh ? 3 : 1);
                 return { lineStyle: { opacity: op, width: wd }, z: isHigh?10:2 };
@@ -547,7 +580,7 @@
         // 列表样式
         document.querySelectorAll('.list-item').forEach(el => {
             const n = el.dataset.n;
-            const dimmed = hasSel ? !selectedSeries.has(n) : (hoverName && n!==hoverName);
+            const dimmed = hasSel ? (!selectedSeries.has(n) && n!==hoverName) : (hoverName && n!==hoverName);
             el.className = `list-item ${selectedSeries.has(n)?'active-state':''} ${dimmed?'dimmed':''}`;
         });
     }
